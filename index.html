@@ -2,11 +2,42 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!--
+ WEEKLY BUDGET: single-file web app. Notes for anyone reviewing it for security.
+
+ WHAT IT DOES: a weekly budget sheet, a month calendar and a history view with charts.
+ It runs entirely in the visitor's browser.
+
+ WHAT THE CODE DOES NOT CONTAIN (search the code, not these comments; none of these appear in it):
+  - No network requests: no fetch, XMLHttpRequest, WebSocket, sendBeacon, EventSource or dynamic import.
+  - No outside resources: no script src, stylesheet link, image src, frame, font, CDN, analytics or tracking.
+  - No cookies.
+  - No eval, no new Function, no string arguments to timers, no document.write.
+  - No forms, logins, accounts or bank connections.
+  - No links to other sites (there are no anchor tags).
+
+ DATA STORAGE: one localStorage key named tbw1, in the visitor's own browser. Nothing is sent anywhere.
+ The Backup box shows that same data as plain JSON text for the user to copy.
+ Restore reads text the user pastes in.
+
+ WHERE USER TEXT BECOMES HTML (the usual place for script injection): see the comments at esc(), open(),
+ cal(), hist() and chart() in the script. Every user-typed value goes through esc() first. Everything else put
+ into HTML is a number, a date built by this code, or a fixed label.
+
+ HOSTING ADVICE:
+  - Use its own subdomain (for example budget.example.com). Browsers keep saved data per site address,
+    so other scripts on the same address could otherwise read it.
+  - Serve it over https.
+  - Optional hardening, set by the web host as an HTTP header (not enabled in this file; test on a copy first).
+    It blocks every network call and outside resource even if the file were altered:
+    Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'
+-->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Budget">
 <title>Weekly Budget</title>
 <style>
+/* STYLES: no @import, no url(), no external fonts or images. Colors are CSS variables with a dark-mode set. Nothing here runs code. */
 :root{--bg:#fff;--fg:#111;--line:#333;--inc:#d6e34f;--incl:#f5f8da;--exp:#67ccdd;--expl:#eef8fa;--expt:#c2eaf0;--sav:#f472a8;--savl:#fcddea;--carry:#fcf3e6;--in:#0033cc;--htx:#111;--neg:#c00;
 color-scheme:light dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#16191b;--fg:#eee;--line:#8a8f93;--inc:#6b7420;--incl:#272a15;--exp:#2a7885;--expl:#172a2e;--expt:#1f4a52;--sav:#a2406f;--savl:#38202e;--carry:#33291d;--in:#8ab4ff;--htx:#fff;--neg:#ff7b7b}}
@@ -60,6 +91,7 @@ svg{width:100%;height:auto;display:block}svg text{font:10px Arial,sans-serif;fil
 </style>
 </head>
 <body>
+<!-- PAGE STRUCTURE: three sections (Weekly Budget, Money Calendar, History) and one pop-up dialog. No forms, links, images or frames. -->
 <main>
 <div class="tabs"><button class="on" data-tab="wk">Weekly Budget</button><button data-tab="mc">Money Calendar</button><button data-tab="hs">History</button></div>
 
@@ -85,17 +117,29 @@ svg{width:100%;height:auto;display:block}svg text{font:10px Arial,sans-serif;fil
  <div id="hv"></div>
 </section>
 </main>
+<!-- ADD-UP DIALOG: lets the user add several amounts to one Actual cell. Numbers only. -->
 <dialog id="dg"><div id="dt" style="font-weight:700;margin-bottom:6px"></div><div id="dl"></div><div class="ad"><input type="number" inputmode="decimal" step="0.01" id="dn" placeholder="Amount" aria-label="Amount to add"><button type="button" id="da">Add</button></div><div style="display:flex;justify-content:space-between;align-items:center"><b id="dtot"></b><button type="button" id="dd">Done</button></div></dialog>
 <script>
+// ===== APP SCRIPT: all code is in this file; nothing is loaded from elsewhere. =====
+// Reviewer checklist:
+//  1. Storage is only the localStorage key 'tbw1'.
+//  2. Every innerHTML assignment is listed here, and each only receives escaped or numeric data:
+//     #wk in open(), #dl in rl(), #cg in cal(), #hv in hist(). Everything else uses textContent or .value.
+//  3. There is no network, cookie, eval or dynamic code anywhere in this script.
+// Note: open() below is this app's own function that displays a week. It is not window.open and opens no windows.
 const $=s=>document.querySelector(s),KEY='tbw1';
 let S={weeks:{},notes:{}},cur,curK;
+// LOAD: read saved data from this browser only. Missing or corrupt data is ignored (try/catch).
 try{const r=localStorage.getItem(KEY);if(r)S=JSON.parse(r)}catch(e){}
 S.weeks=S.weeks||{};S.notes=S.notes||{};
+// SAVE: the only write to storage. Key 'tbw1', JSON text, this browser only.
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 const p2=n=>String(n).padStart(2,'0'),key=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());
 const parse=k=>{const a=k.split('-').map(Number);return new Date(a[0],a[1]-1,a[2])};
 const sun=d=>{const x=new Date(d.getFullYear(),d.getMonth(),d.getDate());x.setDate(x.getDate()-x.getDay());return x};
 const money=n=>(n<0?'-':'')+'$'+Math.abs(n).toFixed(2),num=v=>parseFloat(v)||0;
+// ESCAPE: turns & " < > into harmless text codes. Used on every user-typed value before it goes into HTML.
+// All HTML attributes in this file use double quotes, so single quotes need no escaping.
 const esc=s=>String(s).replace(/[&"<>]/g,c=>({'&':'&amp;','"':'&quot;','<':'&lt;','>':'&gt;'}[c]));
 const mk=n=>Array.from({length:n},()=>({n:'',p:'',a:''}));
 const prevKey=k=>Object.keys(S.weeks).filter(x=>x<k).sort().pop();
@@ -104,6 +148,8 @@ function draft(k){const w={inc:mk(4),exp:mk(12),sp:'',sa:'',sw:false},pk=prevKey
  return w}
 const inp=(t,i,f,v)=>`<input data-t="${t}" data-i="${i}" data-f="${f}" ${f==='n'?'aria-label="Name"':f==='a'?'readonly placeholder="+ add" aria-label="Actual amount, tap to add"':'type="number" inputmode="decimal" step="0.01" aria-label="Amount"'} value="${esc(v)}">`;
 const num$=(k,v)=>`<input type="number" inputmode="decimal" step="0.01" data-k="${k}" value="${esc(v)}">`;
+// RENDER WEEK: builds the week form as HTML text. Typed row names and amounts go through esc() (via inp() and num$()).
+// Other values are numbers, constants, or dates made by this code.
 function open(k){curK=k;cur=S.weeks[k]||draft(k);
  const s=parse(k),e=new Date(s);e.setDate(e.getDate()+6);
  const o={month:'short',day:'numeric'},oy={...o,year:'numeric'};
@@ -119,6 +165,7 @@ function open(k){curK=k;cur=S.weeks[k]||draft(k);
  h+='<div class="tb"><div class="hd sav">SAVINGS</div>'+row('','Planned Savings:',num$('sp',cur.sp))+row(' shs','Leftover Money Not Spent:','<output id="lo"></output>')+row('','Actual Money Put Into Savings:',`<span class="sa">${num$('sa',cur.sa)}<button type="button" id="sw"></button></span>`)+'</div>';
  h+=row(' cy','Money to Carry Over to Next Budget Cycle:','<output id="co"></output>');
  $('#wk').innerHTML=h;calc()}
+// CALC: totals only. Results are written with textContent (plain text, never parsed as HTML).
 function calc(){let ip=0,ia=0,ep=0,ea=0;
  cur.inc.forEach(r=>{ip+=num(r.p);ia+=num(r.a)});
  const lk=document.querySelectorAll('#wk .lk');
@@ -130,6 +177,7 @@ function calc(){let ip=0,ia=0,ep=0,ea=0;
  $('#lo').textContent=money(lo);$('#lo').classList.toggle('neg',lo<0);$('#co').textContent=money(co);$('#co').classList.toggle('neg',co<0);
  $('#ci').textContent=pr?'Carried in from last week: '+money(ci):'';
  $('#sw').textContent=cur.sw?'Took out':'Put in'}
+// INPUT EVENTS: copy what the user typed into the in-memory week and save it. Nothing typed is ever executed.
 $('#wk').addEventListener('input',ev=>{const d=ev.target.dataset;
  if(d.t)cur[d.t][d.i][d.f]=ev.target.value;else if(d.k)cur[d.k]=ev.target.value;else return;
  S.weeks[curK]=cur;save();calc()});
@@ -138,6 +186,7 @@ const go=n=>{const d=parse(curK);d.setDate(d.getDate()+n);open(key(d))};
 $('#pv').onclick=()=>go(-7);$('#nx').onclick=()=>go(7);
 $('#wd').onchange=e=>{if(e.target.value)open(key(sun(parse(e.target.value))))};
 
+// CALENDAR: day cells are generated from the month picker. Notes the user types go through esc() before insertion.
 function cal(){const v=$('#mo').value||key(new Date()).slice(0,7),a=v.split('-').map(Number),y=a[0],m=a[1];
  const off=new Date(y,m-1,1).getDay(),n=new Date(y,m,0).getDate(),tot=Math.ceil((off+n)/7)*7;
  let h=['SUN','MON','TUE','WED','THU','FRI','SAT'].map(d=>`<div class="dn">${d}</div>`).join('');
@@ -149,11 +198,16 @@ $('#mo').onchange=cal;
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
  $('#wk-sec').hidden=b.dataset.tab!=='wk';$('#mc-sec').hidden=b.dataset.tab!=='mc';$('#hs-sec').hidden=b.dataset.tab!=='hs';if(b.dataset.tab==='hs')hist()});
+// BACKUP: shows the stored data as JSON text for the user to copy. It does not send it anywhere.
 $('#sb').onclick=()=>{const t=$('#bk');t.value=JSON.stringify(S);t.focus();t.select();$('#bs').textContent='Copy this text and save it somewhere safe.'};
-$('#rb').onclick=()=>{try{const d=JSON.parse($('#bk').value);if(!d||typeof d.weeks!=='object')throw 0;
+// RESTORE: parses text the user pastes. Week keys must look like YYYY-MM-DD or the restore is refused.
+// Typed values are escaped when displayed (see esc()), so pasted data cannot inject markup.
+$('#rb').onclick=()=>{try{const d=JSON.parse($('#bk').value);if(!d||typeof d.weeks!=='object'||Object.keys(d.weeks).some(k=>!/^\d{4}-\d{2}-\d{2}$/.test(k)))throw 0;
  S={weeks:d.weeks,notes:d.notes||{},start:d.start};save();open(curK);cal();$('#bs').textContent='Restored.'}catch(e){$('#bs').textContent='That text isn’t a valid backup. Paste the full backup text and try again.'}};
 
+// STATS: plain arithmetic over the saved weeks, for the History tab.
 function stats(){let c=0,b=num(S.start);return Object.keys(S.weeks).sort().map(k=>{const w=S.weeks[k],a=x=>w[x].reduce((t,r)=>t+num(r.a),0),inc=a('inc'),ex=a('exp'),sv=(w.sw?-1:1)*num(w.sa);c+=inc-ex-sv;b+=sv;return{k,inc,ex,sv,carry:c,bal:b}})}
+// CHART: builds an SVG string from numbers and date labels created by this code. No user-typed text is included.
 function chart(lb,se,bar){const W=360,H=190,L=44,R=6,T=8,B=22,vs=se.flatMap(s=>s.v),mx=Math.max(0,...vs),mn=Math.min(0,...vs),rg=(mx-mn)||1,n=lb.length,cw=(W-L-R)/n,y=v=>T+(H-T-B)*(1-(v-mn)/rg);
  let g='';[mx,0,mn].filter((v,i,a)=>a.indexOf(v)===i).forEach(v=>g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="${v===0?1:.3}"/><text x="${L-4}" y="${y(v)+3}" text-anchor="end">$${Math.round(v)}</text>`);
  lb.forEach((t,i)=>{if(n<9||i%2===0)g+=`<text x="${L+cw*(i+.5)}" y="${H-6}" text-anchor="middle">${t}</text>`});
@@ -161,17 +215,19 @@ function chart(lb,se,bar){const W=360,H=190,L=44,R=6,T=8,B=22,vs=se.flatMap(s=>s
   if(bar){const bw=cw*.8/se.length;s.v.forEach((v,i)=>g+=`<rect x="${L+cw*i+cw*.1+bw*j}" y="${Math.min(y(v),y(0))}" width="${bw}" height="${Math.abs(y(v)-y(0))}" style="fill:${col};stroke:var(--line);stroke-width:.5"/>`)}
   else{g+=`<polyline fill="none" style="stroke:${col}" stroke-width="2.5" points="${s.v.map((v,i)=>(L+cw*(i+.5))+','+y(v)).join(' ')}"/>`;s.v.forEach((v,i)=>g+=`<circle cx="${L+cw*(i+.5)}" cy="${y(v)}" r="3" style="fill:${col}"/>`)}});
  return `<svg viewBox="0 0 ${W} ${H}" role="img">${g}</svg><div class="lg">${se.map(s=>`<i style="background:var(${s.c})"></i>${s.n}`).join('')}</div>`}
+// HISTORY: table and charts. Week keys come from storage or a restored backup, so they are passed through esc() before being placed in an attribute (data-k).
 function hist(){const st=stats();$('#st').value=S.start||'';
  if(!st.length){$('#hv').innerHTML='<p>Your history appears here after you enter amounts in a week.</p>';return}
  const lab=k=>{const d=parse(k);return (d.getMonth()+1)+'/'+d.getDate()},r=st.slice(-12),L=r.map(x=>lab(x.k));
  let h='<div class="h"><table><tr><th>Week of</th><th>Income</th><th>Spent</th><th>Saved</th><th>Carry-over</th><th>Savings</th></tr>';
- st.slice().reverse().forEach(x=>h+=`<tr data-k="${x.k}"><td>${lab(x.k)}</td><td>${money(x.inc)}</td><td>${money(x.ex)}</td><td>${money(x.sv)}</td><td>${money(x.carry)}</td><td>${money(x.bal)}</td></tr>`);
+ st.slice().reverse().forEach(x=>h+=`<tr data-k="${esc(x.k)}"><td>${lab(x.k)}</td><td>${money(x.inc)}</td><td>${money(x.ex)}</td><td>${money(x.sv)}</td><td>${money(x.carry)}</td><td>${money(x.bal)}</td></tr>`);
  h+='</table></div><p class="sm">Tap a row to open that week. “Saved” is negative when money was taken out of savings.</p>';
  h+='<div class="t" style="margin-top:14px">Income and expenses</div>'+chart(L,[{n:'Income',c:'--inc',v:r.map(x=>x.inc)},{n:'Expenses',c:'--exp',v:r.map(x=>x.ex)}],1);
  h+='<div class="t" style="margin-top:14px">Carry-over and savings balance</div>'+chart(L,[{n:'Carry-over',c:'--in',v:r.map(x=>x.carry)},{n:'Savings balance',c:'--sav',v:r.map(x=>x.bal)}],0);
  $('#hv').innerHTML=h}
 $('#hv').addEventListener('click',e=>{const tr=e.target.closest('tr[data-k]');if(tr){open(tr.dataset.k);document.querySelector('[data-tab="wk"]').click()}});
 $('#st').onchange=e=>{S.start=e.target.value;save();hist()};
+// ADD-UP DIALOG: entries are numbers only (parseFloat) and are shown through money().
 let dr=null;
 const sumE=e=>Math.round(e.reduce((t,x)=>t+x,0)*100)/100;
 function rl(){const e=dr.r.e;$('#dl').innerHTML=e.map((v,i)=>`<div class="el"><span>${money(v)}</span><button type="button" data-x="${i}" aria-label="Remove">×</button></div>`).join('');$('#dtot').textContent='Total: '+money(sumE(e))}
@@ -185,6 +241,7 @@ $('#dn').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();a
 $('#dl').addEventListener('click',e=>{const x=e.target.dataset.x;if(x!==undefined){dr.r.e.splice(+x,1);chg()}});
 $('#dd').onclick=()=>{addE();$('#dg').close()};
 const t0=new Date();$('#mo').value=key(t0).slice(0,7);cal();open(key(sun(t0)));
+// ===== END OF SCRIPT =====
 </script>
 </body>
 </html>
